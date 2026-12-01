@@ -20,4 +20,3 @@ captcha/
 logs/
 ./preview/*
 *.egg-info/
-config.ini
