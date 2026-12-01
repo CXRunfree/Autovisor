@@ -1,6 +1,6 @@
 import asyncio
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from playwright.async_api import Locator, Page, TimeoutError
 
@@ -32,10 +32,14 @@ WISDOM_CATALOG = CatalogSelectors(
 
 FUSION_CATALOG = CatalogSelectors(
     name="fusion",
-    # 真实融合课小节的容器是 .chapter-item(完整课时列表, 含 finish-icon);
-    # .chapter-content-second 只是"当前展开层级的子节点"(真站实测仅 4/58),
-    # 用它会漏采大部分课时, 故校准为 .chapter-item。
-    item=".chapter-item",
+    # 融合课目录是两级结构:
+    #   .chapter-item            小节(1.1), 只放节标题, 不含激活标记;
+    #   .chapter-content-second  课时(1.1.1), 才是可点击/可播放的单元。
+    # current / finish-icon / 进度环 .el-progress 全部挂在课时那一层,
+    # 所以 item 必须取 .chapter-content-second, 取 .chapter-item 会:
+    #   1) 永远等不到 current(激活标记不在小节上) -> "无法选中课时";
+    #   2) 小节里只要有一个课时完成就有 finish-icon -> 整节误判为 100% 而漏刷。
+    item=".chapter-content-second",
     active=".chapter-content-second.current",
     finish=".finish-icon",
     title=".item-name",

@@ -91,6 +91,26 @@ def normalize_version(package, version):
     return version
 
 
+def version_sort_key(wheel_filename):
+    """按 wheel 里的版本号做降序排序的 key。
+
+    opencv 的 patch 号(如 4.10.0.82 / 4.10.0.84)是构建号, normalize_version
+    会把它截掉, 所以 4.10.0.82 和 4.10.0.84 会同时匹配目标版本; 按链接出现
+    顺序取第一个会拿到旧构建, 而旧构建是按 numpy 1.x ABI 编译的, 在 Python
+    3.13(必须 numpy 2.x)下 import cv2 会报 _ARRAY_API not found。
+    """
+    tags = wheel_tags(wheel_filename)
+    if not tags:
+        return ()
+    parts = []
+    for piece in tags[0].split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+
+
 def get_runtime_root():
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
@@ -216,7 +236,8 @@ def download_wheel(mirror_name, base_url, package_name, version=None, config_obj
     if not whl_links:
         raise ValueError(f"没有找到合适版本的 {package_name}.whl 文件!")
 
-    wheel_link = whl_links[0]
+    # 同版本号有多个构建时取最新的那个(见 version_sort_key)。
+    wheel_link = max(whl_links, key=version_sort_key)
 
     # 拼接完整 URL
     wheel_url = build_wheel_url(package_url, wheel_link)
@@ -261,6 +282,25 @@ def is_installed(package, version):
         return module, True
     except ImportError:
         return None, False
+
+
+def is_locked_runtime_module(package):
+    """已从 packages/ 导入、但版本不符的运行时依赖是否已被本进程加载。
+
+    sys.modules 里有它说明 DLL 已经映射进本进程, Windows 会锁住对应的 .pyd,
+    此时 clear_package_files / extract_whl 必然报 [WinError 5] 拒绝访问,
+    换镜像也无济于事 —— 只能提示用户重启程序, 不能白下载几个几十 MB 的包。
+    """
+    module = sys.modules.get(mapping[package])
+    if module is None:
+        return False
+    module_file = getattr(module, "__file__", None) or ""
+    try:
+        return os.path.commonpath(
+            [os.path.abspath(module_file), os.path.abspath(get_res_dir())]
+        ) == os.path.abspath(get_res_dir())
+    except (ValueError, OSError):
+        return False
 
 
 def install_package(package, version, mirrors, config_obj=config):
@@ -332,6 +372,13 @@ def start(config_obj=config):
         module, exist = is_installed(package, version)
         logger.event("依赖状态", 包=package, 版本=version, 已安装=exist)
         if not exist:
+            if is_locked_runtime_module(package):
+                logger.error(
+                    f"{package} 已被当前进程从 packages/ 加载, 无法覆盖安装; "
+                    f"请完全退出程序(含并行运行的实例)后重新启动。"
+                )
+                logger.save()
+                sys.exit(-1)
             if mirrors is None:  # 仅在首次遇到导入失败时测试镜像
                 mirrors = test_mirrors(config_obj)
                 if not mirrors:  # 如果所有镜像都失败，直接退出
