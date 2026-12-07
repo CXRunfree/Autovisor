@@ -32,11 +32,11 @@ WISDOM_CATALOG = CatalogSelectors(
 
 FUSION_CATALOG = CatalogSelectors(
     name="fusion",
-    # 真实融合课小节的容器是 .chapter-item(完整课时列表, 含 finish-icon);
-    # .chapter-content-second 只是"当前展开层级的子节点"(真站实测仅 4/58),
-    # 用它会漏采大部分课时, 故校准为 .chapter-item。
-    item=".chapter-item",
-    active=".chapter-content-second.current",
+    # 融合课同时存在两级结构(.chapter-item 直接为课时, 如 0.1~0.4)与三级结构
+    # (.chapter-item 只是节容器, 内部 .chapter-content-second 才是实际可播放课时, 如 1.1.1)。
+    # 仅选 .chapter-content-second 会漏掉两级课时; 仅选 .chapter-item 会点到节标题导致无法激活。
+    item=".chapter-item:not(:has(.chapter-content-second)), .chapter-content-second",
+    active=".chapter-item:not(:has(.chapter-content-second)).current, .chapter-content-second.current",
     finish=".finish-icon",
     title=".item-name",
     active_class="current",
@@ -147,23 +147,26 @@ async def wait_for_lesson_completion(
     return False
 
 
+async def is_lesson_active(lesson: Locator, catalog: CatalogSelectors) -> bool:
+    """检查课时节点本身或内部后代是否已处于激活状态。"""
+    if has_class(await lesson.get_attribute("class"), catalog.active_class):
+        return True
+    if catalog.active:
+        try:
+            if await lesson.locator(catalog.active).count() > 0:
+                return True
+        except Exception:
+            return False
+    return False
+
+
 async def wait_for_lesson_active(
     lesson: Locator, catalog: CatalogSelectors, timeout_ms: int = 8_000
 ) -> bool:
     deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
-    # 一些目录结构(如融合课)的"当前激活"标识挂在课时内部子节点上
-    # (例如 .chapter-item 内的 .chapter-content-second.current), 课时自身无 active class,
-    # 因此除了检查本节点 active_class, 还需回退检查内部是否命中 catalog.active。
-    has_active_descendant = bool(catalog.active)
     while asyncio.get_running_loop().time() < deadline:
-        if has_class(await lesson.get_attribute("class"), catalog.active_class):
+        if await is_lesson_active(lesson, catalog):
             return True
-        if has_active_descendant:
-            try:
-                if await lesson.locator(catalog.active).count() > 0:
-                    return True
-            except Exception:
-                has_active_descendant = False
         await asyncio.sleep(0.2)
     return False
 
