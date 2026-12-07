@@ -64,6 +64,19 @@ async def _wait_for_duration(page: Page):
     return None, paused_time
 
 
+async def _sync_video_duration(page: Page, total_time: float, logger) -> tuple[float, bool]:
+    """同步最新视频时长, 防止 SPA 切课复用 <video> 时沿用上一课残留的 duration。"""
+    latest_duration = await get_video_attr(page, "duration")
+    if has_valid_duration(latest_duration) and abs(latest_duration - total_time) > 1.0:
+        logger.event(
+            "视频时长更新",
+            旧时长=f"{total_time:.1f}s",
+            新时长=f"{latest_duration:.1f}s",
+        )
+        return float(latest_duration), True
+    return total_time, False
+
+
 async def learn_lesson(
     page: Page,
     start_time: float,
@@ -142,6 +155,13 @@ async def learn_lesson(
             if catalog_progress > last_catalog_progress:
                 last_catalog_progress = catalog_progress
                 retry_count = 0
+                last_activity = time.monotonic()
+
+            total_time, duration_changed = await _sync_video_duration(page, total_time, logger)
+            if duration_changed:
+                synced_to_catalog = False
+                retry_count = 0
+                last_video_time = -1.0
                 last_activity = time.monotonic()
 
             current_time = await get_video_attr(page, "currentTime")
@@ -347,8 +367,13 @@ async def review_lesson(
                 last_activity = time.monotonic()
                 continue
 
+            total_time, duration_changed = await _sync_video_duration(page, total_time, logger)
+            if duration_changed:
+                last_video_time = -1.0
+                last_activity = time.monotonic()
+
             current_time = await get_video_attr(page, "currentTime")
-            if video_at_end(current_time, total_time):
+            if not duration_changed and video_at_end(current_time, total_time):
                 logger.event(
                     "课时完成",
                     模块="复习",

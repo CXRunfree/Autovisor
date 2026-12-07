@@ -1,3 +1,4 @@
+import asyncio
 import time
 from enum import Enum
 
@@ -7,6 +8,7 @@ from modules.course_playback import elapsed_minutes, learn_lesson, review_lesson
 from modules.lesson_navigation import (
     CatalogSelectors,
     detect_catalog,
+    is_lesson_active,
     lesson_progress,
     wait_for_lesson_active,
 )
@@ -26,6 +28,50 @@ class CourseOutcome(Enum):
     COMPLETED = "completed"
     TIME_LIMIT = "time_limit"
     FAILED = "failed"
+
+
+# 切换课时后等待旧视频切换源/重新加载的上限, 避免复用 <video> 时读到上一课残留的 duration。
+VIDEO_SWITCH_SETTLE_MS = 1_000
+VIDEO_SWITCH_TIMEOUT_S = 3.0
+
+
+async def _read_video_snapshot(page: Page) -> tuple[str, float] | None:
+    try:
+        snap = await page.evaluate(
+            """() => {
+                const v = document.querySelector('video');
+                if (!v) return null;
+                return { src: v.currentSrc || v.src || '', duration: v.duration };
+            }"""
+        )
+    except Exception:
+        return None
+    if not isinstance(snap, dict):
+        return None
+    src = snap.get("src") or ""
+    duration = snap.get("duration")
+    return src, float(duration) if isinstance(duration, (int, float)) else 0.0
+
+
+async def _wait_for_video_transition(
+    page: Page, prev_video: tuple[str, float] | None, timeout_s: float = VIDEO_SWITCH_TIMEOUT_S
+) -> None:
+    if not prev_video:
+        return
+    prev_src, prev_duration = prev_video
+    if not prev_src and not prev_duration:
+        return
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline and not page.is_closed():
+        cur = await _read_video_snapshot(page)
+        if cur is None:
+            return
+        cur_src, cur_duration = cur
+        if (prev_src and cur_src != prev_src) or (
+            prev_duration and abs(cur_duration - prev_duration) > 0.5
+        ):
+            return
+        await asyncio.sleep(0.2)
 
 
 async def detect_catalog_after_verification(
@@ -83,6 +129,9 @@ async def run_course(
     paused_time = 0.0
     for index, lesson in enumerate(lessons):
         position = f"{index + 1}/{len(lessons)}"
+        title = await get_lesson_name(page, lesson, catalog)
+        was_active = await is_lesson_active(lesson, catalog)
+        prev_video = None if was_active else await _read_video_snapshot(page)
         playback_enabled.clear()
         await lesson.click(timeout=LESSON_CLICK_TIMEOUT_MS)
         active = await wait_for_lesson_active(lesson, catalog)
@@ -91,17 +140,19 @@ async def run_course(
             logger.event(
                 "课时激活超时",
                 序号=position,
+                标题=title,
                 目录类型=catalog.name,
                 选择器=catalog.active,
             )
             await lesson.click(timeout=LESSON_CLICK_TIMEOUT_MS)
             active = await wait_for_lesson_active(lesson, catalog)
         if not active:
-            logger.error(f"无法选中课时,目录类型: {catalog.name}")
-            logger.event("课程结果", 结果="课时无法选中", 序号=position)
+            logger.error(f"无法选中课时({title}),目录类型: {catalog.name}")
+            logger.event("课程结果", 结果="课时无法选中", 序号=position, 标题=title)
             return CourseOutcome.FAILED
 
-        await page.wait_for_timeout(1000)
+        await page.wait_for_timeout(VIDEO_SWITCH_SETTLE_MS)
+        await _wait_for_video_transition(page, prev_video)
         title = await get_lesson_name(page, lesson, catalog)
         logger.info(f"正在学习:{title}")
         initial_progress = await lesson_progress(lesson, catalog)
