@@ -12,6 +12,7 @@ from modules.lesson_navigation import (
 )
 from modules.tasks import has_visible_verification, wait_until_verification_hidden
 from modules.utils import get_filtered_class, get_lesson_name
+from modules.ai_study_adapter import run_ai_study_lesson
 from modules.fusion_adapter import FusionAdapter
 
 # 课时项(<li>)的点击发生在 set_default_timeout(10000) 之前, 不显式限时就会沿用
@@ -114,17 +115,30 @@ async def run_course(
         )
         lesson_start = time.time()
         page.set_default_timeout(10000)
-        await page.wait_for_selector("video", state="attached")
-        playback_enabled.set()
-
-        if learning:
-            added_pause, completed, reached_limit = await learn_lesson(
-                page, start_time, paused_time, lesson, catalog, config, logger
+        if catalog.name == "ai_study":
+            added_pause, completed, reached_limit = await run_ai_study_lesson(
+                page,
+                start_time,
+                paused_time,
+                lesson,
+                catalog,
+                config,
+                logger,
+                playback_enabled,
+                learning=learning,
             )
         else:
-            added_pause, completed, reached_limit = await review_lesson(
-                page, start_time, paused_time, config, logger
-            )
+            await page.wait_for_selector("video", state="attached")
+            playback_enabled.set()
+
+            if learning:
+                added_pause, completed, reached_limit = await learn_lesson(
+                    page, start_time, paused_time, lesson, catalog, config, logger
+                )
+            else:
+                added_pause, completed, reached_limit = await review_lesson(
+                    page, start_time, paused_time, config, logger
+                )
         paused_time += added_pause
 
         final_progress = await lesson_progress(lesson, catalog)

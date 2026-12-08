@@ -1,8 +1,10 @@
 import unittest
 
 from modules.lesson_navigation import (
+    AI_STUDY_CATALOG,
     FUSION_CATALOG,
     HIKE_CATALOG,
+    LEGACY_CATALOG,
     WISDOM_CATALOG,
     catalog_candidates,
     has_class,
@@ -22,10 +24,31 @@ class LessonNavigationTests(unittest.TestCase):
             catalog_candidates("https://fusioncourseh5.zhihuishu.com/x")[0],
             FUSION_CATALOG,
         )
+        self.assertIs(
+            catalog_candidates(
+                "https://fusioncourseh5.zhihuishu.com/stuStudy/aiStudy?darkMode=1&recruitAndCourseId=abc"
+            )[0],
+            AI_STUDY_CATALOG,
+        )
+        self.assertLess(
+            catalog_candidates("https://fusioncourseh5.zhihuishu.com/x").index(
+                AI_STUDY_CATALOG
+            ),
+            catalog_candidates("https://fusioncourseh5.zhihuishu.com/x").index(
+                LEGACY_CATALOG
+            ),
+        )
         self.assertEqual(
             catalog_candidates("https://hike.zhihuishu.com/x"),
             (HIKE_CATALOG,),
         )
+
+    def test_ai_study_selectors_exclude_forbid_click_and_use_active_node(self):
+        self.assertIn(":not(.forbidClick)", AI_STUDY_CATALOG.item)
+        self.assertIn(":has(.resource-box)", AI_STUDY_CATALOG.item)
+        self.assertEqual(AI_STUDY_CATALOG.active_class, "activeNode")
+        self.assertEqual(AI_STUDY_CATALOG.finish, ".isFinish")
+        self.assertEqual(AI_STUDY_CATALOG.progress_attribute, "aria-valuenow")
 
     def test_progress_parser_clamps_and_rejects_non_finite_values(self):
         cases = {
