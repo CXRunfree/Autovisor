@@ -53,11 +53,14 @@ event_loop_answer = asyncio.Event()
 COOKIE_PATH = get_runtime_path("data", "cookies.json")
 ZHS_COOKIE_URLS = [
     "https://www.zhihuishu.com",
+    "https://login.zhihuishu.com",
     "https://passport.zhihuishu.com",
     "https://onlineweb.zhihuishu.com",
     "https://studyvideoh5.zhihuishu.com",
     "https://studywisdomh5.zhihuishu.com",
     "https://fusioncourseh5.zhihuishu.com",
+    "https://aistudy.zhihuishu.com",
+    "https://studyservice-api.zhihuishu.com",
     "https://hike.zhihuishu.com",
 ]
 
@@ -250,8 +253,10 @@ async def main(config) -> bool:
         logger.event("本地凭证", 数量=len(cookies) if cookies else 0, 文件=COOKIE_PATH)
         page, context = await init_page(p, config, cookies)
         monitor_task = None
+        logged_in = False
         try:
             login_by_cookie = await ensure_login(context, page, cookies, config, modules)
+            logged_in = True
 
             logger.context(登录方式="Cookie" if login_by_cookie else "账号")
             tasks.extend(
@@ -330,10 +335,11 @@ async def main(config) -> bool:
             await asyncio.gather(*tasks, return_exceptions=True)
             if monitor_task:
                 await asyncio.gather(monitor_task, return_exceptions=True)
-            try:
-                await persist_login_cookies(context)
-            except Exception as exc:
-                logger.log_exception("刷新登录 Cookies 失败.", exc)
+            if logged_in and not page.is_closed() and not is_login_page(page.url):
+                try:
+                    await persist_login_cookies(context)
+                except Exception as exc:
+                    logger.log_exception("刷新登录 Cookies 失败.", exc)
             try:
                 await context.browser.close()
             except TargetClosedError:

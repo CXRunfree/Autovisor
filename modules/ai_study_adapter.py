@@ -47,6 +47,13 @@ RESOURCE_TAB_SELECTOR = ".resource-warp .resource-tab .tab-item"
 RESOURCE_FINISH_SELECTOR = ".isFinsh, .isFinish"
 RESOURCE_VIDEO_SELECTOR = ".file-video"
 RESOURCE_NAME_SELECTOR = ".file-name"
+POPUP_DIALOG_SELECTORS = (
+    ".el-dialog__wrapper.wxtsPop",
+    ".el-dialog__wrapper.courseRemind",
+)
+SAFE_POPUP_CONFIRM_TEXTS = ("我知道了", "确定", "知道了", "继续学习", "关闭")
+REFRESH_POPUP_TEXTS = ("点击刷新", "刷新页面", "重新加载")
+CATALOG_RELOAD_SELECTOR = "li.clearfix.video:not(.forbidClick):has(.resource-box)"
 
 RESOURCE_CLICK_TIMEOUT_MS = 10_000
 RESOURCE_LIST_TIMEOUT_MS = 10_000
@@ -68,6 +75,101 @@ AI_STUDY_RESOURCE_CATALOG = CatalogSelectors(
     active_class="active",
     progress=None,
 )
+
+
+async def dismiss_ai_study_popups(page: Page, logger=None) -> bool:
+    """关闭 aiStudy 页面可能遮挡点击的温馨提示 / 课程提醒弹窗(.wxtsPop / .courseRemind)。
+
+    - 若弹窗按钮为「点击刷新」(网络提交失败提示, tiptype="1"), 点击刷新并等待目录重新就绪;
+    - 否则优先点击右上角关闭按钮(.el-dialog__headerbtn), 避免误点"查看异常"等跳转按钮。
+    """
+    dismissed = False
+    for wrapper_selector in POPUP_DIALOG_SELECTORS:
+        try:
+            wrappers = await page.locator(wrapper_selector).all()
+        except TargetClosedError:
+            raise
+        except Exception:
+            continue
+
+        for wrapper in wrappers:
+            try:
+                if not await wrapper.is_visible():
+                    continue
+                popup_text = " ".join(((await wrapper.text_content()) or "").split())
+                primary_btn = wrapper.locator(".btn.primary").first
+                primary_text = ""
+                primary_visible = False
+                if await primary_btn.count() > 0 and await primary_btn.is_visible():
+                    primary_visible = True
+                    primary_text = " ".join(((await primary_btn.text_content()) or "").split())
+
+                # 网络提交失败弹窗("点击刷新"): 刷新页面并等待目录重新挂载
+                if primary_visible and any(kw in primary_text for kw in REFRESH_POPUP_TEXTS):
+                    if logger is not None:
+                        logger.warn(
+                            f"检测到页面刷新提示弹窗({primary_text}), 正在刷新并等待目录恢复...",
+                            shift=True,
+                        )
+                        logger.event(
+                            "弹窗触发刷新",
+                            选择器=wrapper_selector,
+                            按钮=primary_text,
+                            内容=popup_text[:120],
+                        )
+                    await primary_btn.click(timeout=3_000)
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=20_000)
+                    except Exception:
+                        pass
+                    try:
+                        await page.wait_for_selector(
+                            CATALOG_RELOAD_SELECTOR, state="attached", timeout=25_000
+                        )
+                    except Exception:
+                        pass
+                    await page.wait_for_timeout(1500)
+                    return True
+
+                action_done = False
+                close_btn = wrapper.locator(".el-dialog__headerbtn").first
+                if await close_btn.count() > 0 and await close_btn.is_visible():
+                    try:
+                        await close_btn.click(timeout=2_000)
+                    except Exception:
+                        await close_btn.click(timeout=2_000, force=True)
+                    await page.wait_for_timeout(300)
+                    action_done = not await wrapper.is_visible()
+
+                if not action_done and primary_visible and any(
+                    safe in primary_text for safe in SAFE_POPUP_CONFIRM_TEXTS
+                ):
+                    await primary_btn.click(timeout=2_000)
+                    await page.wait_for_timeout(300)
+                    action_done = True
+
+                if action_done:
+                    dismissed = True
+                    if logger is not None:
+                        logger.info(f"已关闭页面提示弹窗({wrapper_selector}).")
+                        logger.event(
+                            "关闭提示弹窗",
+                            选择器=wrapper_selector,
+                            按钮=primary_text or "关闭图标",
+                            内容=popup_text[:120],
+                        )
+                elif logger is not None:
+                    logger.warn(
+                        f"检测到未自动关闭的弹窗({wrapper_selector}): {popup_text[:120]}",
+                        shift=True,
+                    )
+            except TargetClosedError:
+                raise
+            except Exception as exc:
+                if logger is not None:
+                    logger.debug(f"处理弹窗 {wrapper_selector} 时跳过异常: {exc}")
+                continue
+    return dismissed
 
 
 async def ensure_required_tab(page: Page) -> None:
@@ -345,6 +447,10 @@ async def _learn_ai_study_video(
                 last_activity = time.monotonic()
                 continue
 
+            if await dismiss_ai_study_popups(page, logger):
+                last_activity = time.monotonic()
+                continue
+
             if 0 < config.limitMaxTime <= elapsed_minutes(
                 start_time, paused_before + paused_time
             ):
@@ -549,9 +655,15 @@ async def run_ai_study_lesson(
         playback_enabled.clear()
 
         try:
+            await dismiss_ai_study_popups(page, logger)
             await card.click(timeout=RESOURCE_CLICK_TIMEOUT_MS)
         except TargetClosedError:
             return paused_time, False, False
+        except TimeoutError:
+            if await dismiss_ai_study_popups(page, logger):
+                await card.click(timeout=RESOURCE_CLICK_TIMEOUT_MS)
+            else:
+                raise
         active = await wait_for_lesson_active(
             card, AI_STUDY_RESOURCE_CATALOG, timeout_ms=5_000
         )

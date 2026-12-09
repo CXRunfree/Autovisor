@@ -11,6 +11,7 @@ from modules.ai_study_adapter import (
     RESOURCE_TAB_SELECTOR,
     RESOURCE_VIDEO_SELECTOR,
     _learn_ai_study_video,
+    dismiss_ai_study_popups,
     run_ai_study_lesson,
 )
 from modules.lesson_navigation import AI_STUDY_CATALOG
@@ -32,6 +33,10 @@ class FakeLocator:
         self.children = children or {}
         self.on_click = on_click
         self.clicked = 0
+        self.visible = True
+
+    async def is_visible(self) -> bool:
+        return self.visible
 
     @property
     def first(self):
@@ -53,7 +58,7 @@ class FakeLocator:
             return self.data_id
         return None
 
-    async def click(self, timeout=None):
+    async def click(self, timeout=None, force=False):
         self.clicked += 1
         if self.on_click:
             self.on_click(self)
@@ -122,6 +127,7 @@ class FakePage:
         self.on_pause_callback = None
         self.wait_for_selector = AsyncMock()
         self.wait_for_timeout = AsyncMock()
+        self.wait_for_load_state = AsyncMock()
 
     def is_closed(self) -> bool:
         return False
@@ -425,6 +431,72 @@ class AiStudyAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(completed)
         self.assertFalse(reached_limit)
         self.assertEqual(seeks, [0.0])
+
+    async def test_dismiss_ai_study_popups_prefers_close_btn_and_skips_unsafe_primary(self):
+        wxts_wrapper = None
+
+        def hide_wrapper(_):
+            wxts_wrapper.visible = False
+
+        close_btn = FakeLocator(cls="el-dialog__headerbtn", on_click=hide_wrapper)
+        unsafe_primary = FakeLocator(text="查看异常", cls="btn primary")
+        wxts_wrapper = FakeLocator(
+            cls="el-dialog__wrapper wxtsPop",
+            children={
+                ".el-dialog__headerbtn": [close_btn],
+                ".btn.primary": [unsafe_primary],
+            },
+        )
+        unsafe_only_btn = FakeLocator(text="查看异常", cls="btn primary")
+        unsafe_wrapper = FakeLocator(
+            cls="el-dialog__wrapper courseRemind",
+            children={
+                ".el-dialog__headerbtn": [],
+                ".btn.primary": [unsafe_only_btn],
+            },
+        )
+
+        class PopupPage(FakePage):
+            def locator(self, selector: str):
+                if selector == ".el-dialog__wrapper.wxtsPop":
+                    return FakeLocatorList([wxts_wrapper])
+                if selector == ".el-dialog__wrapper.courseRemind":
+                    return FakeLocatorList([unsafe_wrapper])
+                return super().locator(selector)
+
+        page = PopupPage([])
+        logger = Mock()
+        dismissed = await dismiss_ai_study_popups(page, logger)
+
+        self.assertTrue(dismissed)
+        self.assertEqual(close_btn.clicked, 1)
+        self.assertEqual(unsafe_primary.clicked, 0)
+        self.assertEqual(unsafe_only_btn.clicked, 0)
+
+    async def test_dismiss_ai_study_popups_handles_refresh_popup(self):
+        refresh_btn = FakeLocator(text="点击刷新", cls="btn primary")
+        wxts_wrapper = FakeLocator(
+            text="因网络连接问题，导致学习进度提交失败，请刷新页面后再学习。点击刷新",
+            cls="el-dialog__wrapper wxtsPop",
+            children={
+                ".el-dialog__headerbtn": [],
+                ".btn.primary": [refresh_btn],
+            },
+        )
+
+        class RefreshPopupPage(FakePage):
+            def locator(self, selector: str):
+                if selector == ".el-dialog__wrapper.wxtsPop":
+                    return FakeLocatorList([wxts_wrapper])
+                return super().locator(selector)
+
+        page = RefreshPopupPage([])
+        logger = Mock()
+        dismissed = await dismiss_ai_study_popups(page, logger)
+
+        self.assertTrue(dismissed)
+        self.assertEqual(refresh_btn.clicked, 1)
+        page.wait_for_selector.assert_awaited()
 
     async def test_returns_time_limit_when_reached_during_video(self):
         vid1 = make_card("1.mp4", is_video=True, done=False, data_id="501")
