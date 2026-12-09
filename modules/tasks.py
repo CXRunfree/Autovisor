@@ -6,6 +6,7 @@ from playwright.async_api import Page
 from modules.configs import Config
 from modules.utils import get_video_attr, display_window, hide_window, run_on
 from playwright._impl._errors import TargetClosedError
+from modules.fusion_adapter import FusionAdapter
 from modules.logger import Logger
 from modules.video_state import video_at_end
 
@@ -20,6 +21,7 @@ VERIFICATION_SELECTORS = (
 BLOCKING_OVERLAY_SELECTORS = (
     ".topic-title",
     ".ss2077-custom-dialog",
+    ".ai-class-exercise-dialog",
 )
 
 
@@ -241,6 +243,18 @@ async def skip_questions(page: Page, event_loop) -> None:
                 while await has_visible_element(page, (".topic-title",)):
                     await asyncio.sleep(0.5)
                 event_loop.set()
+                continue
+            if "stustudy/aistudy" in page.url.lower():
+                await asyncio.sleep(2)
+                if await FusionAdapter.skip_ai_exercise(page):
+                    event_loop.set()
+                    continue
+                if await has_visible_element(page, (".topic-title",)):
+                    logger.warn("检测到课中弹题,请在浏览器中手动处理.", shift=True)
+                    logger.event("课中弹题", 处理方式="手动", 地址=page.url)
+                    while await has_visible_element(page, (".topic-title",)):
+                        await asyncio.sleep(0.5)
+                    event_loop.set()
                 continue
             if "hike.zhihuishu.com" in page.url:
                 logger.warn("当前课程为新版本,不支持自动答题.", shift=True)

@@ -79,6 +79,11 @@ class CookiePersistenceTests(unittest.IsolatedAsyncioTestCase):
         await Autovisor.persist_login_cookies(_Context([_cookie("a")]))
         self.assertEqual(self.logger.exceptions, ["保存登录 Cookies 失败."])
 
+    def test_cookie_urls_include_new_login_and_aistudy_domains(self):
+        self.assertIn("https://login.zhihuishu.com", Autovisor.ZHS_COOKIE_URLS)
+        self.assertIn("https://aistudy.zhihuishu.com", Autovisor.ZHS_COOKIE_URLS)
+        self.assertIn("https://studyservice-api.zhihuishu.com", Autovisor.ZHS_COOKIE_URLS)
+
     async def test_retries_after_save_failure(self):
         self.save_cookies.side_effect = [OSError("disk full"), None]
         context = _Context([_cookie("a")])
